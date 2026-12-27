@@ -85,60 +85,7 @@ fn format_bytes(bytes: u64) -> String {
     }
 }
 
-fn print_report(idx: usize, total: usize, report: &CleanReport, quiet: bool) {
-    if quiet {
-        return;
-    }
-
-    let original_name = report
-        .input_path
-        .file_name()
-        .map(|n| n.to_string_lossy())
-        .unwrap_or_default();
-    let target_name = report
-        .output_path
-        .file_name()
-        .map(|n| n.to_string_lossy())
-        .unwrap_or_default();
-
-    let prefix = format!("[{}/{}]", idx, total);
-    println!(
-        "\n{} {}",
-        style(prefix).magenta().bold(),
-        style(format!("▶ {}", original_name)).bold().cyan()
-    );
-
-    if report.skipped {
-        println!(
-            "       {} Already clean & immersion-ready (Skipped)",
-            style("✔").green().bold()
-        );
-        return;
-    }
-
-    if original_name != target_name {
-        println!(
-            "       {} {}",
-            style("↳ Clean name:").dim(),
-            style(&target_name).green().bold()
-        );
-    }
-
-    if report.renamed_only {
-        println!(
-            "       {} Streams already clean — renamed to clean filename",
-            style("✔").green()
-        );
-        return;
-    }
-
-    println!(
-        "       {} Video: [{}] | Audio: [JP {}]",
-        style("•").magenta(),
-        style(&report.video_codec).yellow(),
-        style(&report.audio_codec).yellow()
-    );
-
+fn print_report_actions(report: &CleanReport) {
     let mut actions = Vec::new();
     if report.foreign_audio_dropped > 0 {
         actions.push(format!(
@@ -163,38 +110,183 @@ fn print_report(idx: usize, total: usize, report: &CleanReport, quiet: bool) {
             report.attachments_dropped
         ));
     }
-
     for action in actions {
         println!("       {} {}", style("✔").green(), style(action).dim());
     }
+}
 
-    if !report.dry_run {
-        let size_diff = if report.original_size > report.new_size {
-            format!(
-                " (Saved {})",
-                style(format_bytes(report.original_size - report.new_size))
-                    .green()
-                    .bold()
-            )
-        } else {
-            "".to_string()
-        };
+fn print_size_line(report: &CleanReport) {
+    if report.dry_run {
+        return;
+    }
+    let size_diff = if report.original_size > report.new_size {
+        format!(
+            " (Saved {})",
+            style(format_bytes(report.original_size - report.new_size))
+                .green()
+                .bold()
+        )
+    } else {
+        String::new()
+    };
+    println!(
+        "       {} Size: {} ➔ {}{} | Elapsed: {:.2}s",
+        style("•").magenta(),
+        format_bytes(report.original_size),
+        style(format_bytes(report.new_size)).bold(),
+        size_diff,
+        report.duration_secs
+    );
+}
 
+fn print_report(idx: usize, total: usize, report: &CleanReport, quiet: bool) {
+    if quiet {
+        return;
+    }
+    let orig = report
+        .input_path
+        .file_name()
+        .map(|n| n.to_string_lossy())
+        .unwrap_or_default();
+    let target = report
+        .output_path
+        .file_name()
+        .map(|n| n.to_string_lossy())
+        .unwrap_or_default();
+    println!(
+        "\n{} {}",
+        style(format!("[{idx}/{total}]")).magenta().bold(),
+        style(format!("▶ {orig}")).bold().cyan()
+    );
+    if report.skipped {
         println!(
-            "       {} Size: {} ➔ {}{} | Elapsed: {:.2}s",
-            style("•").magenta(),
-            format_bytes(report.original_size),
-            style(format_bytes(report.new_size)).bold(),
-            size_diff,
-            report.duration_secs
+            "       {} Already clean & immersion-ready (Skipped)",
+            style("✔").green().bold()
+        );
+        return;
+    }
+    if orig != target {
+        println!(
+            "       {} {}",
+            style("↳ Clean name:").dim(),
+            style(&target).green().bold()
         );
     }
+    if report.renamed_only {
+        println!(
+            "       {} Streams already clean — renamed to clean filename",
+            style("✔").green()
+        );
+        return;
+    }
+    println!(
+        "       {} Video: [{}] | Audio: [JP {}]",
+        style("•").magenta(),
+        style(&report.video_codec).yellow(),
+        style(&report.audio_codec).yellow()
+    );
+    print_report_actions(report);
+    print_size_line(report);
+}
+
+#[derive(Default)]
+struct RunSummary {
+    orig_bytes: u64,
+    new_bytes: u64,
+    cleaned: usize,
+    skipped: usize,
+    failed: usize,
+}
+
+fn process_file(
+    idx: usize,
+    total: usize,
+    file: &std::path::Path,
+    cli: &Cli,
+    opts: &CleanOptions,
+    summary: &mut RunSummary,
+) {
+    let analysis = match probe_file(file) {
+        Ok(a) => a,
+        Err(e) => {
+            summary.failed += 1;
+            eprintln!(
+                "\n[{}/{total}] {} Failed to probe {}: {:#}",
+                idx + 1,
+                style("✖").red().bold(),
+                file.display(),
+                e
+            );
+            return;
+        }
+    };
+    let target_out = get_output_path(file, cli.output.as_deref(), cli.in_place, !cli.no_sanitize);
+    match clean_video(file, &target_out, &analysis, opts) {
+        Ok(report) => {
+            if report.skipped {
+                summary.skipped += 1;
+            } else {
+                summary.orig_bytes += report.original_size;
+                summary.new_bytes += report.new_size;
+                summary.cleaned += 1;
+            }
+            print_report(idx + 1, total, &report, cli.quiet);
+            let _ = std::io::stdout().flush();
+        }
+        Err(e) => {
+            summary.failed += 1;
+            eprintln!(
+                "\n[{}/{total}] {} Failed to clean {}: {:#}",
+                idx + 1,
+                style("✖").red().bold(),
+                file.display(),
+                e
+            );
+            let _ = std::io::stderr().flush();
+        }
+    }
+}
+
+fn print_summary(summary: &RunSummary, dry_run: bool, elapsed: f64) {
+    println!(
+        "\n{}",
+        style("━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━").dim()
+    );
+    println!(
+        "{} {}",
+        CLEAN_ICON,
+        style("Immersion Sanitization Complete!").bold().green()
+    );
+    let failed_styled = if summary.failed > 0 {
+        style(summary.failed).red().bold()
+    } else {
+        style(summary.failed).dim()
+    };
+    println!(
+        "  Cleaned/Renamed: {} | Skipped (Already clean): {} | Failed: {} | Time: {:.2}s",
+        style(summary.cleaned).green().bold(),
+        style(summary.skipped).cyan().bold(),
+        failed_styled,
+        elapsed
+    );
+    if !dry_run && summary.orig_bytes > summary.new_bytes {
+        let saved = summary.orig_bytes - summary.new_bytes;
+        println!(
+            "  Total Space Saved: {} ({} ➔ {})",
+            style(format_bytes(saved)).green().bold(),
+            format_bytes(summary.orig_bytes),
+            format_bytes(summary.new_bytes)
+        );
+    }
+    println!(
+        "{}",
+        style("━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━").dim()
+    );
 }
 
 fn main() -> Result<()> {
     let cli = Cli::parse();
     check_dependencies()?;
-
     println!(
         "{}{}",
         SPARKLE,
@@ -210,7 +302,6 @@ fn main() -> Result<()> {
                 .bold()
         );
     }
-
     let files = collect_video_files(&cli.path);
     if files.is_empty() {
         println!(
@@ -220,14 +311,12 @@ fn main() -> Result<()> {
         );
         return Ok(());
     }
-
     println!(
         "{} Found {} video file(s) to process",
         CHERRY_BLOSSOM,
         style(files.len()).cyan().bold()
     );
-
-    let clean_options = CleanOptions {
+    let opts = CleanOptions {
         keep_jp_subs: !cli.strip_all_subs,
         strip_all_subs: cli.strip_all_subs,
         keep_all_jp_audio: cli.keep_all_jp_audio,
@@ -235,97 +324,11 @@ fn main() -> Result<()> {
         in_place: cli.in_place,
         dry_run: cli.dry_run,
     };
-
-    let overall_start = Instant::now();
-    let mut total_original_bytes = 0u64;
-    let mut total_new_bytes = 0u64;
-    let mut cleaned_files = 0;
-    let mut skipped_files = 0;
-    let mut failed_files = 0;
-    let total_count = files.len();
-
+    let start = Instant::now();
+    let mut summary = RunSummary::default();
     for (idx, file) in files.iter().enumerate() {
-        match probe_file(file) {
-            Ok(analysis) => {
-                let target_out =
-                    get_output_path(file, cli.output.as_deref(), cli.in_place, !cli.no_sanitize);
-
-                match clean_video(file, &target_out, &analysis, &clean_options) {
-                    Ok(report) => {
-                        if report.skipped {
-                            skipped_files += 1;
-                        } else {
-                            total_original_bytes += report.original_size;
-                            total_new_bytes += report.new_size;
-                            cleaned_files += 1;
-                        }
-                        print_report(idx + 1, total_count, &report, cli.quiet);
-                        let _ = std::io::stdout().flush();
-                    }
-                    Err(e) => {
-                        failed_files += 1;
-                        eprintln!(
-                            "\n[{}/{}] {} Failed to clean {}: {:#}",
-                            idx + 1,
-                            total_count,
-                            style("✖").red().bold(),
-                            file.display(),
-                            e
-                        );
-                        let _ = std::io::stderr().flush();
-                    }
-                }
-            }
-            Err(e) => {
-                failed_files += 1;
-                eprintln!(
-                    "\n[{}/{}] {} Failed to probe {}: {:#}",
-                    idx + 1,
-                    total_count,
-                    style("✖").red().bold(),
-                    file.display(),
-                    e
-                );
-            }
-        }
+        process_file(idx, files.len(), file, &cli, &opts, &mut summary);
     }
-
-    let overall_time = overall_start.elapsed().as_secs_f64();
-
-    println!(
-        "\n{}",
-        style("━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━").dim()
-    );
-    println!(
-        "{} {}",
-        CLEAN_ICON,
-        style("Immersion Sanitization Complete!").bold().green()
-    );
-    println!(
-        "  Cleaned/Renamed: {} | Skipped (Already clean): {} | Failed: {} | Time: {:.2}s",
-        style(cleaned_files).green().bold(),
-        style(skipped_files).cyan().bold(),
-        if failed_files > 0 {
-            style(failed_files).red().bold()
-        } else {
-            style(failed_files).dim()
-        },
-        overall_time
-    );
-
-    if !cli.dry_run && total_original_bytes > total_new_bytes {
-        let saved = total_original_bytes - total_new_bytes;
-        println!(
-            "  Total Space Saved: {} ({} ➔ {})",
-            style(format_bytes(saved)).green().bold(),
-            format_bytes(total_original_bytes),
-            format_bytes(total_new_bytes)
-        );
-    }
-    println!(
-        "{}",
-        style("━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━").dim()
-    );
-
+    print_summary(&summary, cli.dry_run, start.elapsed().as_secs_f64());
     Ok(())
 }

@@ -86,6 +86,32 @@ impl StreamInfo {
     }
 }
 
+fn classify_audio(all_audio: Vec<StreamInfo>) -> (Vec<StreamInfo>, Vec<StreamInfo>) {
+    if all_audio.len() == 1 {
+        return (all_audio, Vec::new());
+    }
+    let mut jp = Vec::new();
+    let mut foreign = Vec::new();
+    for audio in all_audio {
+        if audio.is_japanese() || (!audio.is_english_or_foreign() && jp.is_empty()) {
+            jp.push(audio);
+        } else {
+            foreign.push(audio);
+        }
+    }
+    (jp, foreign)
+}
+
+fn is_attached_pic(stream: &StreamInfo) -> bool {
+    stream
+        .disposition
+        .as_ref()
+        .and_then(|d| d.get("attached_pic"))
+        .copied()
+        .unwrap_or(0)
+        == 1
+}
+
 pub fn probe_file(path: &Path) -> Result<AnalysisResult> {
     let output = Command::new("ffprobe")
         .args([
@@ -99,82 +125,30 @@ pub fn probe_file(path: &Path) -> Result<AnalysisResult> {
         .arg(path)
         .output()
         .with_context(|| format!("Failed to execute ffprobe on {}", path.display()))?;
-
     if !output.status.success() {
         let err = String::from_utf8_lossy(&output.stderr);
-        anyhow::bail!("ffprobe failed on {}: {}", path.display(), err);
+        anyhow::bail!("ffprobe failed on {}: {err}", path.display());
     }
-
     let probe: ProbeOutput = serde_json::from_slice(&output.stdout)
         .with_context(|| format!("Failed to parse ffprobe JSON output for {}", path.display()))?;
-
-    let file_size = std::fs::metadata(path).map(|m| m.len()).unwrap_or(0);
-
+    let original_file_size = std::fs::metadata(path).map(|m| m.len()).unwrap_or(0);
     let mut video_stream = None;
     let mut all_audio = Vec::new();
     let mut all_subtitles = Vec::new();
     let mut attachment_streams = Vec::new();
-
     for stream in probe.streams {
-        let codec_type = stream.codec_type.as_deref().unwrap_or("");
-        match codec_type {
-            "video" => {
-                let is_attached_pic = stream
-                    .disposition
-                    .as_ref()
-                    .and_then(|d| d.get("attached_pic"))
-                    .copied()
-                    .unwrap_or(0)
-                    == 1;
-                if is_attached_pic {
-                    attachment_streams.push(stream);
-                } else if video_stream.is_none() {
-                    video_stream = Some(stream);
-                }
-            }
+        match stream.codec_type.as_deref().unwrap_or("") {
+            "video" if is_attached_pic(&stream) => attachment_streams.push(stream),
+            "video" if video_stream.is_none() => video_stream = Some(stream),
             "audio" => all_audio.push(stream),
             "subtitle" => all_subtitles.push(stream),
             "attachment" => attachment_streams.push(stream),
             _ => {}
         }
     }
-
-    // Audio stream classification
-    let mut jp_audio_streams = Vec::new();
-    let mut foreign_audio_streams = Vec::new();
-
-    if all_audio.len() == 1 {
-        // Single audio track in the video: even if untagged ('und'), it's the main audio track
-        jp_audio_streams.push(all_audio[0].clone());
-    } else {
-        for audio in all_audio {
-            if audio.is_japanese() {
-                jp_audio_streams.push(audio);
-            } else if audio.is_english_or_foreign() {
-                foreign_audio_streams.push(audio);
-            } else {
-                // If untagged and no JP audio found yet, consider as fallback candidate
-                if jp_audio_streams.is_empty() {
-                    jp_audio_streams.push(audio);
-                } else {
-                    foreign_audio_streams.push(audio);
-                }
-            }
-        }
-    }
-
-    // Subtitle stream classification
-    let mut jp_subtitle_streams = Vec::new();
-    let mut foreign_subtitle_streams = Vec::new();
-
-    for sub in all_subtitles {
-        if sub.is_japanese() {
-            jp_subtitle_streams.push(sub);
-        } else {
-            foreign_subtitle_streams.push(sub);
-        }
-    }
-
+    let (jp_audio_streams, foreign_audio_streams) = classify_audio(all_audio);
+    let (jp_subtitle_streams, foreign_subtitle_streams) =
+        all_subtitles.into_iter().partition(StreamInfo::is_japanese);
     Ok(AnalysisResult {
         video_stream,
         jp_audio_streams,
@@ -182,6 +156,6 @@ pub fn probe_file(path: &Path) -> Result<AnalysisResult> {
         jp_subtitle_streams,
         foreign_subtitle_streams,
         attachment_streams,
-        original_file_size: file_size,
+        original_file_size,
     })
 }

@@ -32,6 +32,192 @@ pub struct CleanReport {
     pub renamed_only: bool,
 }
 
+fn build_report(
+    input: &Path,
+    target_output: &Path,
+    analysis: &AnalysisResult,
+    video_codec: String,
+    audio_codec: String,
+    jp_subs_kept: usize,
+    dry_run: bool,
+) -> CleanReport {
+    CleanReport {
+        input_path: input.to_path_buf(),
+        output_path: target_output.to_path_buf(),
+        original_size: analysis.original_file_size,
+        new_size: analysis.original_file_size,
+        duration_secs: 0.0,
+        video_codec,
+        audio_codec,
+        foreign_audio_dropped: 0,
+        foreign_subs_dropped: 0,
+        jp_subs_kept,
+        attachments_dropped: 0,
+        dry_run,
+        skipped: false,
+        renamed_only: false,
+    }
+}
+
+fn rename_or_copy_file(input: &Path, target_output: &Path, in_place: bool) -> Result<()> {
+    if let Some(parent) = target_output.parent() {
+        std::fs::create_dir_all(parent)?;
+    }
+    if in_place {
+        std::fs::rename(input, target_output)
+            .or_else(|_| {
+                std::fs::copy(input, target_output)?;
+                std::fs::remove_file(input)
+            })
+            .with_context(|| {
+                format!(
+                    "Failed to rename {} to {}",
+                    input.display(),
+                    target_output.display()
+                )
+            })?;
+    } else {
+        std::fs::copy(input, target_output).with_context(|| {
+            format!(
+                "Failed to copy {} to {}",
+                input.display(),
+                target_output.display()
+            )
+        })?;
+    }
+    Ok(())
+}
+
+fn build_ffmpeg_cmd(
+    input: &Path,
+    analysis: &AnalysisResult,
+    video_index: usize,
+    jp_subs_to_keep: usize,
+    options: &CleanOptions,
+    tmp_output: &Path,
+) -> Command {
+    let mut cmd = Command::new("ffmpeg");
+    cmd.args(["-y", "-v", "error", "-nostats", "-i"])
+        .arg(input)
+        .args(["-map", &format!("0:{video_index}")]);
+    if options.keep_all_jp_audio {
+        for audio in &analysis.jp_audio_streams {
+            cmd.args(["-map", &format!("0:{}", audio.index)]);
+        }
+    } else {
+        cmd.args(["-map", &format!("0:{}", analysis.jp_audio_streams[0].index)]);
+    }
+    cmd.args([
+        "-metadata:s:a:0",
+        "language=jpn",
+        "-disposition:a:0",
+        "default",
+    ]);
+    if jp_subs_to_keep > 0 {
+        for sub in &analysis.jp_subtitle_streams {
+            cmd.args(["-map", &format!("0:{}", sub.index)]);
+        }
+        cmd.args([
+            "-metadata:s:s:0",
+            "language=jpn",
+            "-disposition:s:0",
+            "default",
+        ]);
+    } else {
+        cmd.arg("-sn");
+    }
+    let ch = if options.strip_chapters { "-1" } else { "0" };
+    cmd.args([
+        "-dn",
+        "-map_metadata",
+        "-1",
+        "-map_chapters",
+        ch,
+        "-c",
+        "copy",
+    ])
+    .arg(tmp_output);
+    cmd
+}
+
+fn run_ffmpeg_remux(
+    input: &Path,
+    target_output: &Path,
+    analysis: &AnalysisResult,
+    video_index: usize,
+    jp_subs_to_keep: usize,
+    options: &CleanOptions,
+) -> Result<(u64, f64)> {
+    let start_time = Instant::now();
+    if let Some(parent) = target_output.parent() {
+        std::fs::create_dir_all(parent).with_context(|| {
+            format!(
+                "Failed to create destination directory {}",
+                parent.display()
+            )
+        })?;
+    }
+    let tmp_name = target_output
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_else(|| "out.mkv".to_string());
+    let tmp_output = target_output.parent().map_or_else(
+        || PathBuf::from(format!(".tmp_{}.mkv", std::process::id())),
+        |p| p.join(format!(".tmp_{}_{tmp_name}", std::process::id())),
+    );
+    let output = build_ffmpeg_cmd(
+        input,
+        analysis,
+        video_index,
+        jp_subs_to_keep,
+        options,
+        &tmp_output,
+    )
+    .output()
+    .with_context(|| format!("Failed to execute ffmpeg for {}", input.display()))?;
+    if !output.status.success() {
+        let err = String::from_utf8_lossy(&output.stderr);
+        let _ = std::fs::remove_file(&tmp_output);
+        anyhow::bail!("ffmpeg error while processing {}: {err}", input.display());
+    }
+    let new_size = std::fs::metadata(&tmp_output).map(|m| m.len()).unwrap_or(0);
+    if new_size == 0 {
+        let _ = std::fs::remove_file(&tmp_output);
+        anyhow::bail!(
+            "ffmpeg generated an empty output file for {}",
+            input.display()
+        );
+    }
+    rename_or_copy_file(&tmp_output, target_output, true)?;
+    if options.in_place && input != target_output {
+        let _ = std::fs::remove_file(input);
+    }
+    Ok((new_size, start_time.elapsed().as_secs_f64()))
+}
+
+fn needs_cleaning(analysis: &AnalysisResult, options: &CleanOptions) -> bool {
+    !analysis.foreign_audio_streams.is_empty()
+        || !analysis.foreign_subtitle_streams.is_empty()
+        || !analysis.attachment_streams.is_empty()
+        || (options.strip_all_subs && !analysis.jp_subtitle_streams.is_empty())
+}
+
+fn init_report(
+    input: &Path,
+    target_output: &Path,
+    analysis: &AnalysisResult,
+    video_codec: Option<&str>,
+    jp_subs: usize,
+    dry_run: bool,
+) -> CleanReport {
+    let vc = video_codec.unwrap_or("unknown").to_string();
+    let ac = analysis.jp_audio_streams[0]
+        .codec_name
+        .clone()
+        .unwrap_or_else(|| "unknown".into());
+    build_report(input, target_output, analysis, vc, ac, jp_subs, dry_run)
+}
+
 pub fn clean_video(
     input: &Path,
     target_output: &Path,
@@ -42,245 +228,53 @@ pub fn clean_video(
         .video_stream
         .as_ref()
         .context("No video stream found in input file")?;
-
     if analysis.jp_audio_streams.is_empty() {
         anyhow::bail!(
             "No Japanese (or fallback) audio stream found in {}",
             input.display()
         );
     }
-
-    let jp_subs_to_keep = if options.strip_all_subs || !options.keep_jp_subs {
+    let jp_subs = if options.strip_all_subs || !options.keep_jp_subs {
         0
     } else {
         analysis.jp_subtitle_streams.len()
     };
-
-    let video_codec = video_stream
-        .codec_name
-        .clone()
-        .unwrap_or_else(|| "unknown".to_string());
-    let audio_codec = analysis.jp_audio_streams[0]
-        .codec_name
-        .clone()
-        .unwrap_or_else(|| "unknown".to_string());
-
-    let has_foreign_audio = !analysis.foreign_audio_streams.is_empty();
-    let has_foreign_subs = !analysis.foreign_subtitle_streams.is_empty();
-    let has_attachments = !analysis.attachment_streams.is_empty();
-    let has_subs_to_strip = options.strip_all_subs && !analysis.jp_subtitle_streams.is_empty();
-
-    let needs_stream_cleaning =
-        has_foreign_audio || has_foreign_subs || has_attachments || has_subs_to_strip;
-    let needs_renaming = input != target_output;
-
-    // 1. If streams are already clean AND filename is already clean -> SKIP
-    if !needs_stream_cleaning && !needs_renaming {
-        return Ok(CleanReport {
-            input_path: input.to_path_buf(),
-            output_path: target_output.to_path_buf(),
-            original_size: analysis.original_file_size,
-            new_size: analysis.original_file_size,
-            duration_secs: 0.0,
-            video_codec,
-            audio_codec,
-            foreign_audio_dropped: 0,
-            foreign_subs_dropped: 0,
-            jp_subs_kept: jp_subs_to_keep,
-            attachments_dropped: 0,
-            dry_run: options.dry_run,
-            skipped: true,
-            renamed_only: false,
-        });
+    let mut report = init_report(
+        input,
+        target_output,
+        analysis,
+        video_stream.codec_name.as_deref(),
+        jp_subs,
+        options.dry_run,
+    );
+    let dirty = needs_cleaning(analysis, options);
+    if !dirty && input == target_output {
+        report.skipped = true;
+        return Ok(report);
     }
-
-    // 2. If streams are already clean BUT filename needs sanitizing
-    if !needs_stream_cleaning && needs_renaming {
-        let start_time = Instant::now();
+    if !dirty {
+        let start = Instant::now();
         if !options.dry_run {
-            if let Some(parent) = target_output.parent() {
-                std::fs::create_dir_all(parent)?;
-            }
-            if options.in_place {
-                std::fs::rename(input, target_output)
-                    .or_else(|_| {
-                        std::fs::copy(input, target_output)?;
-                        std::fs::remove_file(input)
-                    })
-                    .with_context(|| {
-                        format!(
-                            "Failed to rename {} to {}",
-                            input.display(),
-                            target_output.display()
-                        )
-                    })?;
-            } else {
-                std::fs::copy(input, target_output).with_context(|| {
-                    format!(
-                        "Failed to copy {} to {}",
-                        input.display(),
-                        target_output.display()
-                    )
-                })?;
-            }
+            rename_or_copy_file(input, target_output, options.in_place)?;
         }
-        let duration_secs = start_time.elapsed().as_secs_f64();
-        return Ok(CleanReport {
-            input_path: input.to_path_buf(),
-            output_path: target_output.to_path_buf(),
-            original_size: analysis.original_file_size,
-            new_size: analysis.original_file_size,
-            duration_secs,
-            video_codec,
-            audio_codec,
-            foreign_audio_dropped: 0,
-            foreign_subs_dropped: 0,
-            jp_subs_kept: jp_subs_to_keep,
-            attachments_dropped: 0,
-            dry_run: options.dry_run,
-            skipped: false,
-            renamed_only: true,
-        });
+        report.duration_secs = start.elapsed().as_secs_f64();
+        report.renamed_only = true;
+        return Ok(report);
     }
-
-    // 3. Dry run for files needing stream cleaning
-    if options.dry_run {
-        return Ok(CleanReport {
-            input_path: input.to_path_buf(),
-            output_path: target_output.to_path_buf(),
-            original_size: analysis.original_file_size,
-            new_size: analysis.original_file_size,
-            duration_secs: 0.0,
-            video_codec,
-            audio_codec,
-            foreign_audio_dropped: analysis.foreign_audio_streams.len(),
-            foreign_subs_dropped: analysis.foreign_subtitle_streams.len(),
-            jp_subs_kept: jp_subs_to_keep,
-            attachments_dropped: analysis.attachment_streams.len(),
-            dry_run: true,
-            skipped: false,
-            renamed_only: false,
-        });
+    report.foreign_audio_dropped = analysis.foreign_audio_streams.len();
+    report.foreign_subs_dropped = analysis.foreign_subtitle_streams.len();
+    report.attachments_dropped = analysis.attachment_streams.len();
+    if !options.dry_run {
+        let (sz, dur) = run_ffmpeg_remux(
+            input,
+            target_output,
+            analysis,
+            video_stream.index,
+            jp_subs,
+            options,
+        )?;
+        report.new_size = sz;
+        report.duration_secs = dur;
     }
-
-    // 4. Lossless stream cleaning via ffmpeg
-    let start_time = Instant::now();
-
-    if let Some(parent) = target_output.parent() {
-        std::fs::create_dir_all(parent).with_context(|| {
-            format!(
-                "Failed to create destination directory {}",
-                parent.display()
-            )
-        })?;
-    }
-
-    let tmp_output = match target_output.parent() {
-        Some(parent) => parent.join(format!(
-            ".tmp_{}_{}",
-            std::process::id(),
-            target_output.file_name().unwrap().to_string_lossy()
-        )),
-        None => PathBuf::from(format!(".tmp_{}.mkv", std::process::id())),
-    };
-
-    let mut cmd = Command::new("ffmpeg");
-    cmd.arg("-y")
-        .arg("-v")
-        .arg("error")
-        .arg("-nostats")
-        .arg("-i")
-        .arg(input);
-
-    // Video mapping
-    cmd.arg("-map").arg(format!("0:{}", video_stream.index));
-
-    // Audio mapping
-    if options.keep_all_jp_audio {
-        for audio in &analysis.jp_audio_streams {
-            cmd.arg("-map").arg(format!("0:{}", audio.index));
-        }
-    } else {
-        cmd.arg("-map")
-            .arg(format!("0:{}", analysis.jp_audio_streams[0].index));
-    }
-    cmd.arg("-metadata:s:a:0").arg("language=jpn");
-    cmd.arg("-disposition:a:0").arg("default");
-
-    // Subtitle mapping
-    if jp_subs_to_keep > 0 {
-        for sub in &analysis.jp_subtitle_streams {
-            cmd.arg("-map").arg(format!("0:{}", sub.index));
-        }
-        cmd.arg("-metadata:s:s:0").arg("language=jpn");
-        cmd.arg("-disposition:s:0").arg("default");
-    } else {
-        cmd.arg("-sn");
-    }
-
-    // Drop attachments & metadata
-    cmd.arg("-dn");
-    cmd.arg("-map_metadata").arg("-1");
-
-    // Chapters mapping
-    if options.strip_chapters {
-        cmd.arg("-map_chapters").arg("-1");
-    } else {
-        cmd.arg("-map_chapters").arg("0");
-    }
-
-    cmd.arg("-c").arg("copy");
-    cmd.arg(&tmp_output);
-
-    let output = cmd
-        .output()
-        .with_context(|| format!("Failed to execute ffmpeg for {}", input.display()))?;
-
-    if !output.status.success() {
-        let err = String::from_utf8_lossy(&output.stderr);
-        let _ = std::fs::remove_file(&tmp_output);
-        anyhow::bail!("ffmpeg error while processing {}: {}", input.display(), err);
-    }
-
-    let new_size = std::fs::metadata(&tmp_output).map(|m| m.len()).unwrap_or(0);
-
-    if new_size == 0 {
-        let _ = std::fs::remove_file(&tmp_output);
-        anyhow::bail!(
-            "ffmpeg generated an empty output file for {}",
-            input.display()
-        );
-    }
-
-    // Move to final target output
-    std::fs::rename(&tmp_output, target_output)
-        .or_else(|_| {
-            std::fs::copy(&tmp_output, target_output)?;
-            std::fs::remove_file(&tmp_output)
-        })
-        .with_context(|| format!("Failed to write final file {}", target_output.display()))?;
-
-    // If in-place and the name changed, remove the original messy input file
-    if options.in_place && input != target_output {
-        let _ = std::fs::remove_file(input);
-    }
-
-    let duration_secs = start_time.elapsed().as_secs_f64();
-
-    Ok(CleanReport {
-        input_path: input.to_path_buf(),
-        output_path: target_output.to_path_buf(),
-        original_size: analysis.original_file_size,
-        new_size,
-        duration_secs,
-        video_codec,
-        audio_codec,
-        foreign_audio_dropped: analysis.foreign_audio_streams.len(),
-        foreign_subs_dropped: analysis.foreign_subtitle_streams.len(),
-        jp_subs_kept: jp_subs_to_keep,
-        attachments_dropped: analysis.attachment_streams.len(),
-        dry_run: false,
-        skipped: false,
-        renamed_only: false,
-    })
+    Ok(report)
 }
