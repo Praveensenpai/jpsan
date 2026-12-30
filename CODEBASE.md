@@ -40,9 +40,9 @@ Entrypoint ──> CLI/Parser ──> Domain Logic ──> Infra/IO
 - **Responsibility**: Core general logic in src/main.rs
 - **Imports**: use anyhow :: Result , use clap :: Parser , use cleaner :: { clean_video , CleanOptions , CleanReport } , use cli :: Cli , use console :: { style , Emoji } , use namer :: get_output_path , use probe :: probe_file , use std :: io :: Write , use std :: path :: { Path , PathBuf } , use std :: process :: Command , use std :: time :: Instant , use walkdir :: WalkDir 
 
-### `src/namer.rs` (Role: general, Lines: 155)
+### `src/namer.rs` (Role: general, Lines: 161)
 - **Responsibility**: Core general logic in src/namer.rs
-- **Imports**: use regex :: Regex , use std :: path :: { Path , PathBuf } 
+- **Imports**: use regex :: Regex , use std :: path :: { Path , PathBuf } , use std :: sync :: LazyLock 
 - **Public Functions & Signatures**:
   ```rust
   fn sanitize_filename (filename : & str) -> String
