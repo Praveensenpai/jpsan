@@ -36,7 +36,7 @@ Entrypoint ──> CLI/Parser ──> Domain Logic ──> Infra/IO
   pub struct Cli
   ```
 
-### `src/main.rs` (Role: general, Lines: 334)
+### `src/main.rs` (Role: general, Lines: 352)
 - **Responsibility**: Core general logic in src/main.rs
 - **Imports**: use anyhow :: Result , use clap :: Parser , use cleaner :: { clean_video , CleanOptions , CleanReport } , use cli :: Cli , use console :: { style , Emoji } , use namer :: get_output_path , use probe :: probe_file , use std :: io :: Write , use std :: path :: { Path , PathBuf } , use std :: process :: Command , use std :: time :: Instant , use walkdir :: WalkDir 
 

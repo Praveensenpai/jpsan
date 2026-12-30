@@ -284,16 +284,24 @@ fn print_summary(summary: &RunSummary, dry_run: bool, elapsed: f64) {
     );
 }
 
-mod self_update;
+const UPDATE: koushin::UpdateConfig = koushin::UpdateConfig::new(
+    "Praveensenpai/jpsan",
+    "jpsan",
+    env!("CARGO_PKG_VERSION"),
+    "JPSAN_NO_UPDATE_CHECK",
+)
+.with_preferred_asset(koushin::PreferredAsset::linux_x86_64(
+    "jpsan-linux-x86_64.tar.gz",
+));
 
 fn main() -> Result<()> {
     let raw_args: Vec<String> = std::env::args().collect();
     if raw_args.get(1).is_some_and(|a| a == "update") {
         let yes = raw_args.iter().skip(2).any(|a| a == "-y" || a == "--yes");
-        self_update::run_update_cli(yes).map_err(|e| anyhow::anyhow!(e))?;
+        koushin::run_update_cli(&UPDATE, yes).map_err(|e| anyhow::anyhow!(e))?;
         return Ok(());
     }
-    let update_rx = self_update::spawn_background_check();
+    let update_rx = koushin::spawn_background_check(&UPDATE);
     let cli = Cli::parse();
     check_dependencies()?;
     println!(
@@ -339,6 +347,6 @@ fn main() -> Result<()> {
         process_file(idx, files.len(), file, &cli, &opts, &mut summary);
     }
     print_summary(&summary, cli.dry_run, start.elapsed().as_secs_f64());
-    self_update::report_if_ready(update_rx);
+    koushin::report_if_ready(&UPDATE, update_rx);
     Ok(())
 }
