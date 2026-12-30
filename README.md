@@ -1,4 +1,4 @@
-# ⛩️ 浄化 (jpsan) — Anime Immersion Sanitizer
+# 浄化 (jpsan) — Anime Immersion Sanitizer
 
 > **Blazing-fast lossless anime video cleaner tailored for Japanese immersion learning.**
 
@@ -6,20 +6,20 @@
 
 ---
 
-## 🌸 Features
+## Features
 
-- **⚡ Instant & Lossless**: Uses `ffmpeg` stream copying (`-c copy`) with **no re-encoding**. Processes a full 1080p episode in **under 1.5 seconds**.
-- **🎧 Japanese Audio Preservation**: Automatically identifies Japanese audio tracks (`jpn` / `ja`), sets them as the default audio track, and purges foreign dubs and commentary tracks.
-- **👁️ Clean Immersion Viewing**: Strips distracting English / non-Japanese subtitles so you stay focused on listening comprehension.
-- **✨ Yomitan & Anki Mining Ready**: Preserves embedded Japanese subtitle tracks (`jpn` / `ja`) for dictionary lookups in `mpv` with Yomitan or sentence mining with `kotonoha` / `mpvacious`.
-- **📦 Embedded Font Purge**: Drops 20–40 embedded English typesetting fonts (Arial, Comic Sans, Impact, Roboto), saving **15–30 MB per episode** and eliminating `mpv` font-cache startup stutter.
-- **⏭️ Chapter Preservation**: Keeps chapter markers intact so you can automatically skip Openings (OP) and Endings (ED).
-- **🧹 Clean Filename Sanitizer**: Automatically cleans release clutter (`[SubsPlease] Title - 01 (1080p) [HASH].mkv` ➔ `Title - 01.mkv`).
-- **🛡️ Smart Skip**: Skips already-clean files instantly with zero redundant disk I/O.
+- **Instant & Lossless**: Uses `ffmpeg` stream copying (`-c copy`) with **no re-encoding**. Processes a full 1080p episode in **under 1.5 seconds**.
+- **Japanese Audio Preservation**: Automatically identifies Japanese audio tracks (`jpn` / `ja`), sets them as the default audio track, and purges foreign dubs and commentary tracks.
+- **Clean Immersion Viewing**: Strips distracting English / non-Japanese subtitles so you stay focused on listening comprehension.
+- **Yomitan & Anki Mining Ready**: Preserves embedded Japanese subtitle tracks (`jpn` / `ja`) for dictionary lookups in `mpv` with Yomitan or sentence mining with `kotonoha` / `mpvacious`.
+- **Embedded Font Purge**: Drops 20–40 embedded English typesetting fonts (Arial, Comic Sans, Impact, Roboto), saving **15–30 MB per episode**and eliminating `mpv` font-cache startup stutter.
+- **Chapter Preservation**: Keeps chapter markers intact so you can automatically skip Openings (OP) and Endings (ED).
+- **Clean Filename Sanitizer**: Automatically cleans release clutter (`[SubsPlease] Title - 01 (1080p) [HASH].mkv` `Title - 01.mkv`).
+- **Smart Skip**: Skips already-clean files instantly with zero redundant disk I/O.
 
 ---
 
-## 🚀 Installation
+## Installation
 
 ### One-line Install (Prebuilt Binary)
 ```bash
@@ -42,7 +42,7 @@ cargo install --path .
 
 ---
 
-## 📖 Usage
+## Usage
 
 ### Clean a Single Episode
 ```bash
@@ -72,7 +72,7 @@ jpsan /path/to/Anime/ --strip-all-subs
 
 ---
 
-## ⚙️ CLI Options
+## CLI Options
 
 ```
 Usage: jpsan [OPTIONS] <PATH>
@@ -95,5 +95,5 @@ Options:
 
 ---
 
-## 📄 License
+## License
 MIT License © [Praveen Senpai](https://github.com/Praveensenpai)
